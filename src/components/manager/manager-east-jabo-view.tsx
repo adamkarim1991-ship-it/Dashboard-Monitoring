@@ -51,6 +51,8 @@ type SummaryPayload = {
   cod_fd?: number;
   urgent_pct?: number;
   dedicated_avg_delivered?: number;
+  dedicated_total_delivered?: number;
+  dedicated_actual?: number;
   ops_productivity?: number;
   fetched_at?: string;
 };
@@ -83,8 +85,19 @@ const int = (v: unknown) => (typeof v === "number" && Number.isFinite(v) ? new I
 const pct = (v: unknown) => (typeof v === "number" && Number.isFinite(v) ? `${v.toFixed(2)}%` : "-");
 
 async function fetchHubSummary(hub: ManagerHubConfig): Promise<HubState> {
+  // Without a verified TMS hub id we do not call HMS at all: a facility id is a
+  // different identifier and the summary API rejects it, which would surface as a
+  // misleading "unavailable" instead of the real reason.
+  if (!hub.hmsHubId) {
+    return {
+      hub,
+      loading: false,
+      data: null,
+      error: `hub id TMS belum terverifikasi (facility ${hub.facilityId})`,
+    };
+  }
   try {
-    const response = await fetchDashboardJson<any>(`/api/hms/summary?public=1&hubId=${getQueryHubId(hub)}`);
+    const response = await fetchDashboardJson<any>(`/api/hms/summary?public=1&hubId=${hub.hmsHubId}`);
     if (!response?.success || !response?.summary) {
       const message = response?.message || response?.detail || response?.error || "HMS summary returned no data";
       throw new Error(String(message));
@@ -281,6 +294,16 @@ function HubCard({
     return `${((num(data.delivered_just_arrived) / c1) * 100).toFixed(2)}%`;
   })();
 
+  // Productivity = delivered per assigned dedicated driver; falls back to the
+  // average delivered value the SPV page already shows when the pair is missing.
+  const prodDedicated = (() => {
+    if (!data) return "-";
+    const actual = num(data.dedicated_actual);
+    const totalDelivered = num(data.dedicated_total_delivered);
+    if (actual > 0 && data.dedicated_total_delivered != null) return int(totalDelivered / actual);
+    return int(data.dedicated_avg_delivered);
+  })();
+
   const kpis: { label: string; value: string }[] = [
     { label: "Clean Floor", value: pct(data?.clean_floor_c1?.value ?? data?.clean_floor?.value) },
     { label: "SD 12", value: pct(data?.sd_before_12) },
@@ -295,11 +318,7 @@ function HubCard({
     <div className="bg-white rounded-lg shadow-sm border overflow-hidden">
       <div className="px-4 py-2.5 border-b flex items-center justify-between gap-2">
         <div>
-          <p className="text-[13px] font-bold text-gray-900">{hub.name}</p>
-          <p className="text-[10px] text-gray-500">
-            {hub.facilityCode} · facility {hub.facilityId}
-            {hub.hmsHubId ? ` · hub ${hub.hmsHubId}` : " · hub id belum terverifikasi"}
-          </p>
+          <p className="text-[16px] font-bold text-gray-900 leading-tight">{hub.name}</p>
         </div>
         {loading ? (
           <span className="text-[10px] text-gray-400">memuat…</span>
@@ -316,11 +335,15 @@ function HubCard({
 
       <div className="grid grid-cols-1 md:grid-cols-2">
         <div className="p-4 border-b md:border-b-0 md:border-r bg-gray-50/60">
-          <p className="text-[10px] font-bold text-gray-500 tracking-wide">VOLUME</p>
-          <p className="text-3xl font-bold text-gray-900 mt-1">{data ? int(data.today_volume) : "-"}</p>
+          <p className="text-[10px] font-bold text-gray-500 tracking-wide">VOLUME OVERALL</p>
+          <p className="text-3xl font-bold text-gray-900 mt-0.5">{data ? int(data.today_volume) : "-"}</p>
+
+          <p className="text-[10px] font-bold text-gray-500 tracking-wide mt-3">VOLUME FRESH</p>
+          <p className="text-2xl font-bold text-blue-700 mt-0.5">{data ? int(num(data.fresh_c1) + num(data.fresh_c2)) : "-"}</p>
+
           <div className="mt-3 space-y-2">
-            <MetricRow label="Prod. Dedicated" value={data ? int(data.dedicated_avg_delivered) : "-"} />
-            <MetricRow label="Ops" value={data ? int(data.ops_productivity) : "-"} />
+            <MetricRow label="Prod. Dedicated" value={prodDedicated} />
+            <MetricRow label="Prod. Ops" value={data ? int(data.ops_productivity) : "-"} />
           </div>
           {afifHub ? (
             <Link
