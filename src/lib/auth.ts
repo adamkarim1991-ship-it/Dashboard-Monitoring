@@ -65,8 +65,11 @@ export const { handlers, auth, signIn, signOut } = NextAuth({
           hubIds,
           hmsHubIds,
           clusterIds,
-          hmsToken: user.hmsToken,
-          leaderHmsToken: user.leaderHmsToken,
+          // HMS access tokens are intentionally NOT put in the session JWT.
+          // They are 2-3 KB each and made the session cookie exceed the 4 KB
+          // browser limit, so it got split into many chunks and eventually
+          // tripped HTTP 431 (Request Header Fields Too Large).
+          // Server code resolves tokens from DB / memory / extension cookie.
           hubs,
           activeHubId,
         };
@@ -75,14 +78,16 @@ export const { handlers, auth, signIn, signOut } = NextAuth({
   ],
   callbacks: {
     async jwt({ token, user, trigger, session }) {
+      // Strip legacy oversized fields from cookies issued before this fix.
+      delete token.hmsToken;
+      delete token.leaderHmsToken;
+
       if (user) {
         token.id = user.id;
         token.role = user.role;
         token.hubIds = user.hubIds;
         token.hmsHubIds = user.hmsHubIds;
         token.clusterIds = user.clusterIds;
-        token.hmsToken = user.hmsToken;
-        token.leaderHmsToken = user.leaderHmsToken;
         token.hubs = user.hubs;
         token.activeHubId = user.activeHubId;
       }
@@ -107,8 +112,6 @@ export const { handlers, auth, signIn, signOut } = NextAuth({
         session.user.hubIds = token.hubIds;
         session.user.hmsHubIds = token.hmsHubIds;
         session.user.clusterIds = token.clusterIds;
-        session.user.hmsToken = token.hmsToken;
-        session.user.leaderHmsToken = token.leaderHmsToken;
         session.user.hubs = token.hubs;
         session.user.activeHubId = token.activeHubId;
       }
