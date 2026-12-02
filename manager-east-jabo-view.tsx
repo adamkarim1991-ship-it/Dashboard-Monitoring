@@ -7,6 +7,11 @@ import { Button } from "@/components/ui/button";
 import { fetchDashboardJson } from "@/lib/client-fetch";
 import { MANAGER_SPVS, getManagerSpv } from "@/lib/manager-spvs";
 import {
+  hubTargetsFor,
+  targetLevel,
+  type TargetLevel,
+} from "@/lib/hub-targets";
+import {
   MANAGER_EAST_JABO_HUBS,
   getQueryHubId,
   hubIdentityMatches,
@@ -412,6 +417,7 @@ export default function ManagerEastJaboView() {
                 ].map((kpi) => (
                   <div key={kpi.label} className="flex items-center justify-between text-[12px]">
                     <span className="text-gray-600">{kpi.label}</span>
+                    {/* SPV average has no single target, so it stays uncoloured. */}
                     <span className="font-semibold text-gray-900">{kpi.value}</span>
                   </div>
                 ))}
@@ -455,6 +461,21 @@ export default function ManagerEastJaboView() {
 
 /* ---------- Hub card: left volume, right KPI ---------- */
 
+// Four bands from the scorecard targets, applied to the number only so the card
+// layout stays as it was: green achieve, gold medium, orange low, red no achieve.
+const TARGET_STYLE: Record<TargetLevel, string> = {
+  achieve: "text-[#15803D]",
+  medium: "text-[#CA8A04]",
+  low: "text-[#EA580C]",
+  none: "text-[#DC2626]",
+};
+
+function scoreClass(level: TargetLevel | null) {
+  const base = "text-[11px] font-semibold";
+  // No target for this hub/metric: keep the value plain instead of guessing a band.
+  return level ? `${base} ${TARGET_STYLE[level]}` : `${base} text-gray-900`;
+}
+
 function HubCard({
   hub,
   data,
@@ -468,15 +489,18 @@ function HubCard({
 }) {
   // Same numbers the SPV summary averages, so hub and summary always agree.
   const kpi = hubKpi(data);
+  const targets = hubTargetsFor(hub.name);
 
-  const kpis: { label: string; value: string }[] = [
-    { label: "Clean Floor", value: pct(kpi.cleanFloor) },
-    { label: "SD 12", value: pct(kpi.sd12) },
-    { label: "Fresh SD", value: pct(kpi.freshSd) },
-    { label: "SD Overall", value: pct(kpi.sdOverall) },
-    { label: "SD Urgent", value: pct(kpi.sdUrgent) },
-    { label: "Pending 48 Hour", value: pct(kpi.pending48) },
-    { label: "COD FD", value: pct(kpi.codFd) },
+  // Colours come from this hub's own scorecard thresholds; the value itself is
+  // unchanged, only its band is shown.
+  const kpis: { label: string; value: string; level: TargetLevel | null }[] = [
+    { label: "Clean Floor", value: pct(kpi.cleanFloor), level: targetLevel(kpi.cleanFloor, targets?.cleanFloor) },
+    { label: "SD 12", value: pct(kpi.sd12), level: targetLevel(kpi.sd12, targets?.sd12) },
+    { label: "Fresh SD", value: pct(kpi.freshSd), level: targetLevel(kpi.freshSd, targets?.freshSd) },
+    { label: "SD Overall", value: pct(kpi.sdOverall), level: null },
+    { label: "SD Urgent", value: pct(kpi.sdUrgent), level: null },
+    { label: "Pending 48 Hour", value: pct(kpi.pending48), level: targetLevel(kpi.pending48, targets?.pending48) },
+    { label: "COD FD", value: pct(kpi.codFd), level: targetLevel(kpi.codFd, targets?.codFd) },
   ];
 
   return (
@@ -507,8 +531,16 @@ function HubCard({
           <p className="text-2xl font-bold text-blue-700 mt-0.5">{int(kpi.volumeFresh)}</p>
 
           <div className="mt-3 space-y-2">
-            <MetricRow label="Prod. Dedicated" value={int(kpi.prodDedicated)} />
-            <MetricRow label="Prod. Ops" value={int(kpi.prodOps)} />
+            <MetricRow
+              label="Prod. Dedicated"
+              value={int(kpi.prodDedicated)}
+              level={targetLevel(kpi.prodDedicated, targets?.prodDedicated)}
+            />
+            <MetricRow
+              label="Prod. Ops"
+              value={int(kpi.prodOps)}
+              level={targetLevel(kpi.prodOps, targets?.prodOps)}
+            />
           </div>
           <Link
             href={`/manager/east-jabo/${hub.slug}`}
@@ -524,7 +556,7 @@ function HubCard({
             {kpis.map((kpi) => (
               <div key={kpi.label} className="flex items-center justify-between text-[11px]">
                 <span className="text-gray-600">{kpi.label}</span>
-                <span className="font-semibold text-gray-900">{kpi.value}</span>
+                <span className={scoreClass(kpi.level)}>{kpi.value}</span>
               </div>
             ))}
           </div>
@@ -534,11 +566,19 @@ function HubCard({
   );
 }
 
-function MetricRow({ label, value }: { label: string; value: string }) {
+function MetricRow({
+  label,
+  value,
+  level = null,
+}: {
+  label: string;
+  value: string;
+  level?: TargetLevel | null;
+}) {
   return (
     <div className="flex items-center justify-between text-[11px]">
       <span className="text-gray-600">{label}</span>
-      <span className="font-semibold text-gray-900">{value}</span>
+      <span className={scoreClass(level)}>{value}</span>
     </div>
   );
 }
