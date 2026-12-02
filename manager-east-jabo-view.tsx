@@ -15,9 +15,10 @@ import {
 
 /* ---------- Config ---------- */
 
-// 28 hubs per cycle is heavy upstream work, and the Manager view is read less
-// often than the SPV one, so it refreshes slower on purpose.
-const MANAGER_POLL_INTERVAL_MS = 10 * 60 * 1000;
+// Each cycle refetches every hub, so the interval is a trade-off between
+// upstream/DB cost and how far the card can drift from the hub detail page
+// (which refetches every 3 minutes).
+const MANAGER_POLL_INTERVAL_MS = 5 * 60 * 1000;
 const TICK_MS = 30 * 1000;
 const CONCURRENCY = 3;
 
@@ -137,7 +138,8 @@ function hubKpi(data: SummaryPayload | null | undefined): HubKpi {
 
   return {
     volumeOverall: finite(data.today_volume),
-    volumeFresh: c1 == null && c2 == null ? null : (c1 ?? 0) + (c2 ?? 0),
+    // Same field the hub detail page prints as VOLUME FRESH (C1 + C2 upstream).
+    volumeFresh: finite(data.just_arrived) ?? (c1 == null && c2 == null ? null : (c1 ?? 0) + (c2 ?? 0)),
     // Average packages delivered per dedicated driver, exactly the number the
     // SPV Afif page shows ("Dedicated Avg Del"). Falls back to the same division
     // only when the backend field is missing.
@@ -147,7 +149,9 @@ function hubKpi(data: SummaryPayload | null | undefined): HubKpi {
         ? dedicatedDelivered / dedicatedActual
         : null),
     prodOps: finite(data.ops_productivity),
-    cleanFloor: finite(data.clean_floor_c1?.value) ?? finite(data.clean_floor?.value),
+    // Detail page shows Clean Floor C1; falling back to the overall value made
+    // the card disagree with it, so the fallback is gone.
+    cleanFloor: finite(data.clean_floor_c1?.value),
     sd12: finite(data.sd_before_12),
     // Fresh SD covers every fresh package today (C1 + C2), so the denominator is
     // just_arrived (= fresh_c1 + fresh_c2), never C1 alone. Prefers the backend's
@@ -295,6 +299,18 @@ export default function ManagerEastJaboView() {
     const timer = window.setInterval(loadAll, MANAGER_POLL_INTERVAL_MS);
     return () => window.clearInterval(timer);
   }, [active, loadAll]);
+
+  // Coming back to the tab should show numbers as fresh as the hub detail page,
+  // instead of waiting for the next interval tick.
+  useEffect(() => {
+    const onVisible = () => {
+      if (document.visibilityState === "visible" && activeWindow(Date.now())) {
+        loadAll();
+      }
+    };
+    document.addEventListener("visibilitychange", onVisible);
+    return () => document.removeEventListener("visibilitychange", onVisible);
+  }, [loadAll]);
 
   const summary = useMemo(() => summarize(states), [states]);
 
