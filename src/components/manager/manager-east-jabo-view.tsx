@@ -83,6 +83,38 @@ const num = (v: unknown) => (typeof v === "number" && Number.isFinite(v) ? v : 0
 const int = (v: unknown) => (typeof v === "number" && Number.isFinite(v) ? new Intl.NumberFormat("id-ID").format(Math.round(v)) : "-");
 const pct = (v: unknown) => (typeof v === "number" && Number.isFinite(v) ? `${v.toFixed(2)}%` : "-");
 
+type Aggregate = {
+  total: number;
+  loaded: number;
+  volume: number;
+  delivered: number;
+  achievement: number;
+  sdBefore12: number;
+};
+
+/**
+ * Weighted roll-up. Percentages are computed from summed numerators and
+ * denominators, never by averaging hub percentages, and a hub without data is
+ * left out instead of being counted as zero.
+ */
+function aggregate(list: HubState[]): Aggregate {
+  const loaded = list.filter((item) => item.data);
+  const sum = (pick: (d: SummaryPayload) => number | undefined) =>
+    loaded.reduce((acc, item) => acc + num(pick(item.data!)), 0);
+  const volume = sum((d) => d.today_volume);
+  const delivered = sum((d) => d.delivered);
+  const freshC1 = sum((d) => d.fresh_c1);
+  const deliveredBefore12 = sum((d) => d.delivered_before_12);
+  return {
+    total: list.length,
+    loaded: loaded.length,
+    volume,
+    delivered,
+    achievement: volume > 0 ? (delivered / volume) * 100 : Number.NaN,
+    sdBefore12: freshC1 > 0 ? (deliveredBefore12 / freshC1) * 100 : Number.NaN,
+  };
+}
+
 async function fetchHubSummary(hub: ManagerHubConfig): Promise<HubState> {
   // Without a verified TMS hub id we do not call HMS at all: a facility id is a
   // different identifier and the summary API rejects it, which would surface as a
@@ -122,27 +154,29 @@ export default function ManagerEastJaboView() {
   const requestIdRef = useRef(0);
 
   const activeSpv = selectedSpv === "all" ? null : getManagerSpv(selectedSpv);
-  const visibleHubs = activeSpv ? activeSpv.hubs : MANAGER_EAST_JABO_HUBS;
 
+  // Always collect all 28 hubs. The All East Jabo and per-SPV summaries are sums
+  // across hubs, so fetching only the selected SPV would silently zero the rest.
+  // The selector below only filters what is displayed.
   const loadAll = useCallback(async () => {
     const requestId = requestIdRef.current + 1;
     requestIdRef.current = requestId;
     setRefreshing(true);
 
     const results: HubState[] = [];
-    for (let i = 0; i < visibleHubs.length; i += CONCURRENCY) {
-      const batch = visibleHubs.slice(i, i + CONCURRENCY);
+    for (let i = 0; i < MANAGER_EAST_JABO_HUBS.length; i += CONCURRENCY) {
+      const batch = MANAGER_EAST_JABO_HUBS.slice(i, i + CONCURRENCY);
       results.push(...(await Promise.all(batch.map(fetchHubSummary))));
       if (requestIdRef.current !== requestId) return;
     }
     setStates(results);
     setRefreshing(false);
-  }, [visibleHubs]);
+  }, []);
 
   useEffect(() => {
-    setStates(visibleHubs.map((hub) => ({ hub, loading: true, data: null, error: null })));
+    setStates(MANAGER_EAST_JABO_HUBS.map((hub) => ({ hub, loading: true, data: null, error: null })));
     loadAll();
-  }, [selectedSpv]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [loadAll]);
 
   useEffect(() => {
     const tick = window.setInterval(() => setNow(Date.now()), TICK_MS);
@@ -160,20 +194,29 @@ export default function ManagerEastJaboView() {
   }, [active, loadAll]);
 
   const totals = useMemo(() => {
+    const agg = aggregate(states);
     const loaded = states.filter((s) => s.data);
-    const sum = (pick: (d: SummaryPayload) => number) => loaded.reduce((acc, s) => acc + num(pick(s.data!)), 0);
-    const freshC1 = sum((d) => d.fresh_c1 ?? 0);
-    const deliveredBefore12 = sum((d) => d.delivered_before_12 ?? 0);
     return {
-      loaded: loaded.length,
-      failed: states.filter((s) => s.error).length,
-      volume: sum((d) => d.today_volume ?? 0),
-      delivered: sum((d) => d.delivered ?? 0),
-      ftd: sum((d) => d.ftd ?? 0),
-      sdBefore12: freshC1 > 0 ? (deliveredBefore12 / freshC1) * 100 : Number.NaN,
+      ...agg,
       fetchedAt: loaded.map((s) => s.data?.fetched_at).filter(Boolean).sort().pop() ?? null,
     };
   }, [states]);
+
+  /** One row per SPV, summed across that SPV's hubs only. */
+  const spvSummaries = useMemo(
+    () =>
+      MANAGER_SPVS.map((spv) => {
+        const slugs = new Set(spv.hubs.map((hub) => hub.slug));
+        return { spv, agg: aggregate(states.filter((item) => slugs.has(item.hub.slug))) };
+      }),
+    [states]
+  );
+
+  const visibleStates = useMemo(() => {
+    if (!activeSpv) return states;
+    const slugs = new Set(activeSpv.hubs.map((hub) => hub.slug));
+    return states.filter((item) => slugs.has(item.hub.slug));
+  }, [states, activeSpv]);
 
   return (
     <div className="min-h-screen bg-gray-50">
@@ -234,28 +277,75 @@ export default function ManagerEastJaboView() {
           </button>
         </section>
 
-        <section className="grid grid-cols-2 md:grid-cols-3 xl:grid-cols-5 gap-3">
-          <SummaryCard label="HUB TERBACA" value={`${totals.loaded}/${visibleHubs.length}`} tone="blue" />
-          <SummaryCard label="VOLUME" value={int(totals.volume)} tone="green" />
-          <SummaryCard label="DELIVERED" value={int(totals.delivered)} tone="green" />
-          <SummaryCard label="SD < 12 PM" value={pct(totals.sdBefore12)} tone="teal" />
-          <SummaryCard label="HUB GAGAL" value={String(totals.failed)} tone={totals.failed ? "red" : "blue"} />
-        </section>
-
         <div className="flex items-center justify-between">
-          <h2 className="text-sm font-bold text-gray-800">
-            Hourly coverage — {activeSpv ? activeSpv.name : "East Jabodetabek"}
-          </h2>
+          <h2 className="text-sm font-bold text-gray-800">Summary achievement — All East Jabodetabek</h2>
           <span className="text-[11px] text-gray-500">
             {totals.fetchedAt ? `Data terakhir ${wibTime(totals.fetchedAt)} WIB` : "Menunggu data"}
           </span>
         </div>
 
+        <section className="grid grid-cols-2 md:grid-cols-3 xl:grid-cols-5 gap-3">
+          <SummaryCard label="HUB TERBACA" value={`${totals.loaded}/${totals.total}`} tone="blue" />
+          <SummaryCard label="VOLUME" value={int(totals.volume)} tone="green" />
+          <SummaryCard label="DELIVERED" value={int(totals.delivered)} tone="green" />
+          <SummaryCard label="ACHIEVEMENT" value={pct(totals.achievement)} tone="teal" />
+          <SummaryCard label="SD < 12 PM" value={pct(totals.sdBefore12)} tone="teal" />
+        </section>
+
+        <div className="flex items-center justify-between">
+          <h2 className="text-sm font-bold text-gray-800">Summary achievement per SPV</h2>
+          <span className="text-[11px] text-gray-500">Angka digabung dari seluruh hub di SPV tersebut</span>
+        </div>
+
+        <section className="grid grid-cols-1 md:grid-cols-3 gap-3">
+          {spvSummaries.map(({ spv, agg }) => (
+            <div key={spv.slug} className="rounded-lg border bg-white shadow-sm p-4">
+              <div className="flex items-start justify-between gap-2">
+                <div>
+                  <p className="text-[10px] font-bold text-gray-500 tracking-wide">SPV</p>
+                  <p className="text-sm font-bold text-gray-900 mt-0.5">{spv.name}</p>
+                </div>
+                <span className="text-[10px] font-semibold text-gray-500">{agg.loaded}/{agg.total} hub</span>
+              </div>
+              <div className="mt-3 grid grid-cols-2 gap-y-2 gap-x-3">
+                <div>
+                  <p className="text-[10px] font-bold text-gray-500 tracking-wide">VOLUME</p>
+                  <p className="text-xl font-bold text-gray-900">{int(agg.volume)}</p>
+                </div>
+                <div>
+                  <p className="text-[10px] font-bold text-gray-500 tracking-wide">DELIVERED</p>
+                  <p className="text-xl font-bold text-gray-900">{int(agg.delivered)}</p>
+                </div>
+                <div>
+                  <p className="text-[10px] font-bold text-gray-500 tracking-wide">ACHIEVEMENT</p>
+                  <p className="text-xl font-bold text-teal-700">{pct(agg.achievement)}</p>
+                </div>
+                <div>
+                  <p className="text-[10px] font-bold text-gray-500 tracking-wide">SD &lt; 12 PM</p>
+                  <p className="text-xl font-bold text-teal-700">{pct(agg.sdBefore12)}</p>
+                </div>
+              </div>
+            </div>
+          ))}
+        </section>
+
+        <div className="flex items-center justify-between">
+          <h2 className="text-sm font-bold text-gray-800">
+            Hub level achievement — {activeSpv ? activeSpv.name : "East Jabodetabek"}
+          </h2>
+          <span className="text-[11px] text-gray-500">{visibleStates.length} hub</span>
+        </div>
+
         <section className="grid grid-cols-1 xl:grid-cols-2 gap-4">
-          {states.map(({ hub, data, error, loading }) => (
+          {visibleStates.map(({ hub, data, error, loading }) => (
             <HubCard key={hub.slug} hub={hub} data={data} error={error} loading={loading} />
           ))}
         </section>
+
+        <p className="text-[10px] text-gray-500">
+          Achievement = delivered / volume (bukan target). SD &lt; 12 PM memakai denominator Fresh C1 yang dikunci
+          pukul 08:00 WIB; sebelum cutoff angkanya masih sementara.
+        </p>
 
         {states.length === 0 && (
           <div className="bg-white border rounded-lg p-6 text-center text-[12px] text-gray-500">
