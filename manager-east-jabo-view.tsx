@@ -130,7 +130,8 @@ function hubKpi(data: SummaryPayload | null | undefined): HubKpi {
 
   const c1 = finite(data.fresh_c1);
   const c2 = finite(data.fresh_c2);
-  const justArrived = finite(data.delivered_just_arrived);
+  const justArrived = finite(data.just_arrived);
+  const deliveredFresh = finite(data.delivered_just_arrived);
   const dedicatedActual = finite(data.dedicated_actual);
   const dedicatedDelivered = finite(data.dedicated_total_delivered);
 
@@ -148,7 +149,14 @@ function hubKpi(data: SummaryPayload | null | undefined): HubKpi {
     prodOps: finite(data.ops_productivity),
     cleanFloor: finite(data.clean_floor_c1?.value) ?? finite(data.clean_floor?.value),
     sd12: finite(data.sd_before_12),
-    freshSd: c1 != null && c1 > 0 && justArrived != null ? (justArrived / c1) * 100 : null,
+    // Fresh SD covers every fresh package today (C1 + C2), so the denominator is
+    // just_arrived (= fresh_c1 + fresh_c2), never C1 alone. Prefers the backend's
+    // fresh_success, the same number the SPV Afif page prints.
+    freshSd:
+      finite(data.fresh_success) ??
+      (justArrived != null && justArrived > 0 && deliveredFresh != null
+        ? (deliveredFresh / justArrived) * 100
+        : null),
     sdOverall: finite(data.delivered_percentage),
     sdUrgent: finite(data.urgent_pct),
     pending48: finite(data.pending_48h_pct),
