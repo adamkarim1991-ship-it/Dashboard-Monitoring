@@ -6,7 +6,6 @@ import { AlertTriangle, CheckCircle2, Clock, Info, RefreshCw } from "lucide-reac
 import { Button } from "@/components/ui/button";
 import { fetchDashboardJson } from "@/lib/client-fetch";
 import { MANAGER_SPVS, getManagerSpv } from "@/lib/manager-spvs";
-import { SPV_AFIF_HUBS } from "@/lib/spv-afif-hubs";
 import {
   MANAGER_EAST_JABO_HUBS,
   getQueryHubId,
@@ -286,8 +285,6 @@ function HubCard({
   error: string | null;
   loading: boolean;
 }) {
-  const afifHub = SPV_AFIF_HUBS.find((item) => item.hmsHubId === hub.hmsHubId);
-
   const freshSd = (() => {
     const c1 = num(data?.fresh_c1);
     if (!data || data.delivered_just_arrived == null || c1 <= 0) return "-";
@@ -345,16 +342,12 @@ function HubCard({
             <MetricRow label="Prod. Dedicated" value={prodDedicated} />
             <MetricRow label="Prod. Ops" value={data ? int(data.ops_productivity) : "-"} />
           </div>
-          {afifHub ? (
-            <Link
-              href={`/hourly/spv-afif/${afifHub.slug}`}
-              className="inline-block mt-3 text-[11px] font-semibold text-blue-600 hover:underline"
-            >
-              Open detail →
-            </Link>
-          ) : (
-            <p className="mt-3 text-[10px] text-gray-400">Detail hub menyusul setelah hub id terverifikasi</p>
-          )}
+          <Link
+            href={`/manager/east-jabo/${hub.slug}`}
+            className="inline-block mt-3 text-[11px] font-semibold text-blue-600 hover:underline"
+          >
+            Open detail →
+          </Link>
         </div>
 
         <div className="p-4">
