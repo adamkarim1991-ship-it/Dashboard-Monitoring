@@ -122,6 +122,23 @@ const WIB_TIME_SHORT = new Intl.DateTimeFormat("id-ID", {
   hour12: false,
 });
 
+// Operating window: the dashboard only polls HMS between 07:00 and 23:59 WIB.
+// Outside that window nothing is fetched, so viewers stop spending HMS calls and
+// Neon compute overnight. Both cutoffs that must never be missed (08:00 and
+// 12:00 WIB) sit inside the window, so locks are unaffected.
+const ACTIVE_START_HOUR = 7;
+const ACTIVE_END_HOUR = 23;
+const WIB_OFFSET_MS = 7 * 60 * 60 * 1000;
+
+function wibHourOf(timestamp: number): number {
+  return new Date(timestamp + WIB_OFFSET_MS).getUTCHours();
+}
+
+function isActiveWindow(timestamp: number): boolean {
+  const hour = wibHourOf(timestamp);
+  return hour >= ACTIVE_START_HOUR && hour <= ACTIVE_END_HOUR;
+}
+
 function readNumber(value: unknown): number | null {
   if (value === null || value === undefined || value === "") return null;
   const n = Number(value);
@@ -178,7 +195,7 @@ async function fetchHubSummary(hub: SpvAfifHubConfig): Promise<HubSummaryState> 
 
 export default function SpvAfifHourlyView({ publicMode = false }: { publicMode?: boolean }) {
   const [states, setStates] = useState<HubSummaryState[]>(() =>
-    SPV_AFIF_HUBS.map((hub) => ({ hub, loading: true }))
+    SPV_AFIF_HUBS.map((hub) => ({ hub, loading: false }))
   );
   const [refreshing, setRefreshing] = useState(false);
   const [now, setNow] = useState(Date.now());
@@ -201,16 +218,24 @@ export default function SpvAfifHourlyView({ publicMode = false }: { publicMode?:
     setRefreshing(false);
   }, []);
 
+  // The clock keeps ticking so the dashboard re-opens by itself at 07:00 WIB
+  // without a page reload, but polling only runs while the window is active.
   useEffect(() => {
+    const tickTimer = window.setInterval(() => setNow(Date.now()), SUMMARY_TICK_MS);
+    return () => window.clearInterval(tickTimer);
+  }, []);
+
+  const active = isActiveWindow(now);
+
+  useEffect(() => {
+    if (!active) return;
     loadAll();
     const timer = window.setInterval(loadAll, SUMMARY_POLL_INTERVAL_MS);
-    const tickTimer = window.setInterval(() => setNow(Date.now()), SUMMARY_TICK_MS);
     return () => {
       requestIdRef.current += 1;
       window.clearInterval(timer);
-      window.clearInterval(tickTimer);
     };
-  }, [loadAll]);
+  }, [active, loadAll]);
 
   const opDate = WIB_DATE_FORMATTER.format(now);
   const opTime = WIB_FORMATTER.format(now);
@@ -251,8 +276,14 @@ export default function SpvAfifHourlyView({ publicMode = false }: { publicMode?:
           <div className="flex-1 min-w-0">
             <div className="flex items-center gap-2 flex-wrap">
               <span className="text-[10px] font-bold tracking-widest text-gray-400">OPERATIONS CONTROL</span>
-              <span className="flex items-center gap-1 text-[10px] font-bold px-2 py-0.5 rounded-full bg-green-500/20 text-green-400 border border-green-500/40">
-                <Wifi className="w-3 h-3" /> LIVE GTL/TMS
+              <span
+                className={`flex items-center gap-1 text-[10px] font-bold px-2 py-0.5 rounded-full border ${
+                  active
+                    ? "bg-green-500/20 text-green-400 border-green-500/40"
+                    : "bg-amber-500/20 text-amber-300 border-amber-500/40"
+                }`}
+              >
+                <Wifi className="w-3 h-3" /> {active ? "LIVE GTL/TMS" : "CLOSED 07:00-23:59 WIB"}
               </span>
             </div>
             <h1 className="text-xl font-bold tracking-tight mt-1 text-white">COVERAGE - JABODETABEK EAST</h1>
@@ -263,7 +294,7 @@ export default function SpvAfifHourlyView({ publicMode = false }: { publicMode?:
             </p>
           </div>
           <div className="flex items-center gap-3 flex-shrink-0">
-            <Button variant="outline" size="sm" onClick={() => loadAll()} disabled={refreshing} className="bg-white/10 border-white/20 text-white hover:bg-white/20 hover:text-white">
+            <Button variant="outline" size="sm" onClick={() => loadAll()} disabled={refreshing || !active} className="bg-white/10 border-white/20 text-white hover:bg-white/20 hover:text-white disabled:opacity-40">
               <RefreshCw className={`w-3.5 h-3.5 mr-1.5 ${refreshing ? "animate-spin" : ""}`} /> Refresh
             </Button>
             {!publicMode && (
@@ -276,16 +307,29 @@ export default function SpvAfifHourlyView({ publicMode = false }: { publicMode?:
       </header>
 
       {/* STATUS BAR */}
-      <div className="bg-green-50 border-b border-green-200">
-        <div className="w-full px-6 py-2 flex items-center justify-between text-xs">
-          <span className="flex items-center gap-2 text-green-700">
-            <Wifi className="w-3.5 h-3.5" /> Live GTL/TMS | secure local bridge | UI received at {opDate} {opTime} WIB
-          </span>
-          <span className="flex items-center gap-1 text-green-700">
-            <CheckCircle2 className="w-3.5 h-3.5" /> No sheet dependency | {totals.loaded}/9 hubs loaded
-          </span>
+      {active ? (
+        <div className="bg-green-50 border-b border-green-200">
+          <div className="w-full px-6 py-2 flex items-center justify-between text-xs">
+            <span className="flex items-center gap-2 text-green-700">
+              <Wifi className="w-3.5 h-3.5" /> Live GTL/TMS | secure local bridge | UI received at {opDate} {opTime} WIB
+            </span>
+            <span className="flex items-center gap-1 text-green-700">
+              <CheckCircle2 className="w-3.5 h-3.5" /> No sheet dependency | {totals.loaded}/9 hubs loaded
+            </span>
+          </div>
         </div>
-      </div>
+      ) : (
+        <div className="bg-amber-50 border-b border-amber-200">
+          <div className="w-full px-6 py-2 flex items-center justify-between gap-3 text-xs">
+            <span className="flex items-center gap-2 text-amber-800">
+              <Info className="w-3.5 h-3.5 flex-shrink-0" /> Di luar jam operasional ({opDate} {opTime} WIB) — data tidak diambil.
+            </span>
+            <span className="text-amber-700 text-right">
+              Dashboard terbuka otomatis jam 07:00 WIB | cutoff 08:00 &amp; 12:00 WIB tetap di dalam window
+            </span>
+          </div>
+        </div>
+      )}
 
       <main className="w-full px-6 py-4 space-y-4">
         {/* SUMMARY CARDS - 5 columns */}
@@ -305,8 +349,9 @@ export default function SpvAfifHourlyView({ publicMode = false }: { publicMode?:
         </div>
 
         <p className="text-center text-[10px] text-gray-400 py-2">
-          Live monitoring | Auto-refresh every {Math.round(SUMMARY_POLL_INTERVAL_MS / 1000)}s |{" "}
-          {totals.loaded > 0 ? `${totals.loaded} hubs active` : "Loading..."}
+          {active ? "Live monitoring" : "Standby (di luar 07:00-23:59 WIB)"} | Auto-refresh every{" "}
+          {Math.round(SUMMARY_POLL_INTERVAL_MS / 1000)}s |{" "}
+          {totals.loaded > 0 ? `${totals.loaded} hubs active` : active ? "Loading..." : "Belum ada data di window ini"}
         </p>
       </main>
     </div>
