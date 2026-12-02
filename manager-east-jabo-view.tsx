@@ -137,10 +137,14 @@ function hubKpi(data: SummaryPayload | null | undefined): HubKpi {
   return {
     volumeOverall: finite(data.today_volume),
     volumeFresh: c1 == null && c2 == null ? null : (c1 ?? 0) + (c2 ?? 0),
+    // Average packages delivered per dedicated driver, exactly the number the
+    // SPV Afif page shows ("Dedicated Avg Del"). Falls back to the same division
+    // only when the backend field is missing.
     prodDedicated:
-      dedicatedActual != null && dedicatedActual > 0 && dedicatedDelivered != null
+      finite(data.dedicated_avg_delivered) ??
+      (dedicatedActual != null && dedicatedActual > 0 && dedicatedDelivered != null
         ? dedicatedDelivered / dedicatedActual
-        : finite(data.dedicated_avg_delivered),
+        : null),
     prodOps: finite(data.ops_productivity),
     cleanFloor: finite(data.clean_floor_c1?.value) ?? finite(data.clean_floor?.value),
     sd12: finite(data.sd_before_12),
@@ -159,15 +163,22 @@ type KpiSummary = HubKpi & {
 };
 
 /**
- * Average of each hub's own KPI value across the opened SPV.
+ * Summary for the opened SPV.
  *
- * Every KPI is a plain mean of the printed per-hub numbers. A hub whose value
- * is unavailable is left out of that KPI (never counted as 0), so a partially
- * loaded SPV does not drag the average down.
+ * Volumes (Overall, Fresh) are added up across the SPV's hubs. Every other KPI
+ * is a plain mean of the printed per-hub numbers. A hub whose value is
+ * unavailable is left out of that field (never counted as 0), so a partially
+ * loaded SPV does not drag the figure down.
  */
 function summarize(list: HubState[]): KpiSummary {
   const loaded = list.filter((item) => item.data);
   const rows = loaded.map((item) => hubKpi(item.data));
+
+  const total = (pick: (k: HubKpi) => number | null) => {
+    const values = rows.map(pick).filter((v): v is number => v != null);
+    if (!values.length) return null;
+    return values.reduce((a, b) => a + b, 0);
+  };
 
   const mean = (pick: (k: HubKpi) => number | null) => {
     const values = rows.map(pick).filter((v): v is number => v != null);
@@ -176,8 +187,9 @@ function summarize(list: HubState[]): KpiSummary {
   };
 
   return {
-    volumeOverall: mean((k) => k.volumeOverall),
-    volumeFresh: mean((k) => k.volumeFresh),
+    // Volumes are the whole SPV's volume (sum of hubs), never an average.
+    volumeOverall: total((k) => k.volumeOverall),
+    volumeFresh: total((k) => k.volumeFresh),
     prodDedicated: mean((k) => k.prodDedicated),
     prodOps: mean((k) => k.prodOps),
     cleanFloor: mean((k) => k.cleanFloor),
@@ -342,7 +354,7 @@ export default function ManagerEastJaboView() {
             Summary KPI — {activeSpv ? activeSpv.name : "East Jabodetabek"}
           </h2>
           <span className="text-[11px] text-gray-500">
-            {summary.loaded}/{summary.total} hub · rata-rata per hub
+            {summary.loaded}/{summary.total} hub · volume = total SPV, KPI = rata-rata hub
             {summary.fetchedAt ? ` · data terakhir ${wibTime(summary.fetchedAt)} WIB` : ""}
           </span>
         </div>
