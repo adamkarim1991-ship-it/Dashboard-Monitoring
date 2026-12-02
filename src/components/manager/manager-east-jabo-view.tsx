@@ -79,39 +79,122 @@ function wibTime(iso?: string | null) {
   return Number.isFinite(ms) ? WIB_TIME.format(new Date(ms)) : null;
 }
 
-const num = (v: unknown) => (typeof v === "number" && Number.isFinite(v) ? v : 0);
-const int = (v: unknown) => (typeof v === "number" && Number.isFinite(v) ? new Intl.NumberFormat("id-ID").format(Math.round(v)) : "-");
-const pct = (v: unknown) => (typeof v === "number" && Number.isFinite(v) ? `${v.toFixed(2)}%` : "-");
+const finite = (v: unknown): number | null =>
+  typeof v === "number" && Number.isFinite(v) ? v : null;
 
-type Aggregate = {
-  total: number;
-  loaded: number;
-  volume: number;
-  delivered: number;
-  achievement: number;
-  sdBefore12: number;
+const int = (v: unknown) => {
+  const n = finite(v);
+  return n == null ? "-" : new Intl.NumberFormat("id-ID").format(Math.round(n));
+};
+const pct = (v: unknown) => {
+  const n = finite(v);
+  return n == null ? "-" : `${n.toFixed(2)}%`;
+};
+
+/** One hub's KPI values. `null` means "not available", never zero. */
+type HubKpi = {
+  volumeOverall: number | null;
+  volumeFresh: number | null;
+  prodDedicated: number | null;
+  prodOps: number | null;
+  cleanFloor: number | null;
+  sd12: number | null;
+  freshSd: number | null;
+  sdOverall: number | null;
+  sdUrgent: number | null;
+  pending48: number | null;
+  codFd: number | null;
 };
 
 /**
- * Weighted roll-up. Percentages are computed from summed numerators and
- * denominators, never by averaging hub percentages, and a hub without data is
- * left out instead of being counted as zero.
+ * Per-hub KPI numbers, shared by the hub card and the SPV summary so the two can
+ * never disagree. Derived values (Fresh SD, Prod. Dedicated) use the same
+ * formula the hub card already showed.
  */
-function aggregate(list: HubState[]): Aggregate {
-  const loaded = list.filter((item) => item.data);
-  const sum = (pick: (d: SummaryPayload) => number | undefined) =>
-    loaded.reduce((acc, item) => acc + num(pick(item.data!)), 0);
-  const volume = sum((d) => d.today_volume);
-  const delivered = sum((d) => d.delivered);
-  const freshC1 = sum((d) => d.fresh_c1);
-  const deliveredBefore12 = sum((d) => d.delivered_before_12);
+function hubKpi(data: SummaryPayload | null | undefined): HubKpi {
+  if (!data) {
+    return {
+      volumeOverall: null,
+      volumeFresh: null,
+      prodDedicated: null,
+      prodOps: null,
+      cleanFloor: null,
+      sd12: null,
+      freshSd: null,
+      sdOverall: null,
+      sdUrgent: null,
+      pending48: null,
+      codFd: null,
+    };
+  }
+
+  const c1 = finite(data.fresh_c1);
+  const c2 = finite(data.fresh_c2);
+  const justArrived = finite(data.delivered_just_arrived);
+  const dedicatedActual = finite(data.dedicated_actual);
+  const dedicatedDelivered = finite(data.dedicated_total_delivered);
+
   return {
-    total: list.length,
+    volumeOverall: finite(data.today_volume),
+    volumeFresh: c1 == null && c2 == null ? null : (c1 ?? 0) + (c2 ?? 0),
+    prodDedicated:
+      dedicatedActual != null && dedicatedActual > 0 && dedicatedDelivered != null
+        ? dedicatedDelivered / dedicatedActual
+        : finite(data.dedicated_avg_delivered),
+    prodOps: finite(data.ops_productivity),
+    cleanFloor: finite(data.clean_floor_c1?.value) ?? finite(data.clean_floor?.value),
+    sd12: finite(data.sd_before_12),
+    freshSd: c1 != null && c1 > 0 && justArrived != null ? (justArrived / c1) * 100 : null,
+    sdOverall: finite(data.delivered_percentage),
+    sdUrgent: finite(data.urgent_pct),
+    pending48: finite(data.pending_48h_pct),
+    codFd: finite(data.cod_fd),
+  };
+}
+
+type KpiSummary = HubKpi & {
+  loaded: number;
+  total: number;
+  fetchedAt: string | null;
+};
+
+/**
+ * Average of each hub's own KPI value across the opened SPV.
+ *
+ * Every KPI is a plain mean of the printed per-hub numbers. A hub whose value
+ * is unavailable is left out of that KPI (never counted as 0), so a partially
+ * loaded SPV does not drag the average down.
+ */
+function summarize(list: HubState[]): KpiSummary {
+  const loaded = list.filter((item) => item.data);
+  const rows = loaded.map((item) => hubKpi(item.data));
+
+  const mean = (pick: (k: HubKpi) => number | null) => {
+    const values = rows.map(pick).filter((v): v is number => v != null);
+    if (!values.length) return null;
+    return values.reduce((a, b) => a + b, 0) / values.length;
+  };
+
+  return {
+    volumeOverall: mean((k) => k.volumeOverall),
+    volumeFresh: mean((k) => k.volumeFresh),
+    prodDedicated: mean((k) => k.prodDedicated),
+    prodOps: mean((k) => k.prodOps),
+    cleanFloor: mean((k) => k.cleanFloor),
+    sd12: mean((k) => k.sd12),
+    freshSd: mean((k) => k.freshSd),
+    sdOverall: mean((k) => k.sdOverall),
+    sdUrgent: mean((k) => k.sdUrgent),
+    pending48: mean((k) => k.pending48),
+    codFd: mean((k) => k.codFd),
     loaded: loaded.length,
-    volume,
-    delivered,
-    achievement: volume > 0 ? (delivered / volume) * 100 : Number.NaN,
-    sdBefore12: freshC1 > 0 ? (deliveredBefore12 / freshC1) * 100 : Number.NaN,
+    total: list.length,
+    fetchedAt:
+      loaded
+        .map((item) => item.data?.fetched_at)
+        .filter((v): v is string => Boolean(v))
+        .sort()
+        .pop() ?? null,
   };
 }
 
@@ -154,29 +237,29 @@ export default function ManagerEastJaboView() {
   const requestIdRef = useRef(0);
 
   const activeSpv = selectedSpv === "all" ? null : getManagerSpv(selectedSpv);
+  const activeHubs = activeSpv ? activeSpv.hubs : MANAGER_EAST_JABO_HUBS;
 
-  // Always collect all 28 hubs. The All East Jabo and per-SPV summaries are sums
-  // across hubs, so fetching only the selected SPV would silently zero the rest.
-  // The selector below only filters what is displayed.
+  // Only the opened SPV is fetched. The summary below is the average of exactly
+  // these hubs, so an unopened SPV costs nothing.
   const loadAll = useCallback(async () => {
     const requestId = requestIdRef.current + 1;
     requestIdRef.current = requestId;
     setRefreshing(true);
 
     const results: HubState[] = [];
-    for (let i = 0; i < MANAGER_EAST_JABO_HUBS.length; i += CONCURRENCY) {
-      const batch = MANAGER_EAST_JABO_HUBS.slice(i, i + CONCURRENCY);
+    for (let i = 0; i < activeHubs.length; i += CONCURRENCY) {
+      const batch = activeHubs.slice(i, i + CONCURRENCY);
       results.push(...(await Promise.all(batch.map(fetchHubSummary))));
       if (requestIdRef.current !== requestId) return;
     }
     setStates(results);
     setRefreshing(false);
-  }, []);
+  }, [activeHubs]);
 
   useEffect(() => {
-    setStates(MANAGER_EAST_JABO_HUBS.map((hub) => ({ hub, loading: true, data: null, error: null })));
+    setStates(activeHubs.map((hub) => ({ hub, loading: true, data: null, error: null })));
     loadAll();
-  }, [loadAll]);
+  }, [selectedSpv]); // eslint-disable-line react-hooks/exhaustive-deps
 
   useEffect(() => {
     const tick = window.setInterval(() => setNow(Date.now()), TICK_MS);
@@ -193,30 +276,7 @@ export default function ManagerEastJaboView() {
     return () => window.clearInterval(timer);
   }, [active, loadAll]);
 
-  const totals = useMemo(() => {
-    const agg = aggregate(states);
-    const loaded = states.filter((s) => s.data);
-    return {
-      ...agg,
-      fetchedAt: loaded.map((s) => s.data?.fetched_at).filter(Boolean).sort().pop() ?? null,
-    };
-  }, [states]);
-
-  /** One row per SPV, summed across that SPV's hubs only. */
-  const spvSummaries = useMemo(
-    () =>
-      MANAGER_SPVS.map((spv) => {
-        const slugs = new Set(spv.hubs.map((hub) => hub.slug));
-        return { spv, agg: aggregate(states.filter((item) => slugs.has(item.hub.slug))) };
-      }),
-    [states]
-  );
-
-  const visibleStates = useMemo(() => {
-    if (!activeSpv) return states;
-    const slugs = new Set(activeSpv.hubs.map((hub) => hub.slug));
-    return states.filter((item) => slugs.has(item.hub.slug));
-  }, [states, activeSpv]);
+  const summary = useMemo(() => summarize(states), [states]);
 
   return (
     <div className="min-h-screen bg-gray-50">
@@ -278,73 +338,68 @@ export default function ManagerEastJaboView() {
         </section>
 
         <div className="flex items-center justify-between">
-          <h2 className="text-sm font-bold text-gray-800">Summary achievement — All East Jabodetabek</h2>
+          <h2 className="text-sm font-bold text-gray-800">
+            Summary KPI — {activeSpv ? activeSpv.name : "East Jabodetabek"}
+          </h2>
           <span className="text-[11px] text-gray-500">
-            {totals.fetchedAt ? `Data terakhir ${wibTime(totals.fetchedAt)} WIB` : "Menunggu data"}
+            {summary.loaded}/{summary.total} hub · rata-rata per hub
+            {summary.fetchedAt ? ` · data terakhir ${wibTime(summary.fetchedAt)} WIB` : ""}
           </span>
         </div>
 
-        <section className="grid grid-cols-2 md:grid-cols-3 xl:grid-cols-5 gap-3">
-          <SummaryCard label="HUB TERBACA" value={`${totals.loaded}/${totals.total}`} tone="blue" />
-          <SummaryCard label="VOLUME" value={int(totals.volume)} tone="green" />
-          <SummaryCard label="DELIVERED" value={int(totals.delivered)} tone="green" />
-          <SummaryCard label="ACHIEVEMENT" value={pct(totals.achievement)} tone="teal" />
-          <SummaryCard label="SD < 12 PM" value={pct(totals.sdBefore12)} tone="teal" />
-        </section>
+        <div className="bg-white rounded-lg border shadow-sm overflow-hidden">
+          <div className="grid grid-cols-1 md:grid-cols-2">
+            <div className="p-4 border-b md:border-b-0 md:border-r bg-gray-50/60">
+              <p className="text-[10px] font-bold text-gray-500 tracking-wide">VOLUME OVERALL</p>
+              <p className="text-3xl font-bold text-gray-900 mt-0.5">{int(summary.volumeOverall)}</p>
 
-        <div className="flex items-center justify-between">
-          <h2 className="text-sm font-bold text-gray-800">Summary achievement per SPV</h2>
-          <span className="text-[11px] text-gray-500">Angka digabung dari seluruh hub di SPV tersebut</span>
-        </div>
+              <p className="text-[10px] font-bold text-gray-500 tracking-wide mt-3">VOLUME FRESH</p>
+              <p className="text-2xl font-bold text-blue-700 mt-0.5">{int(summary.volumeFresh)}</p>
 
-        <section className="grid grid-cols-1 md:grid-cols-3 gap-3">
-          {spvSummaries.map(({ spv, agg }) => (
-            <div key={spv.slug} className="rounded-lg border bg-white shadow-sm p-4">
-              <div className="flex items-start justify-between gap-2">
-                <div>
-                  <p className="text-[10px] font-bold text-gray-500 tracking-wide">SPV</p>
-                  <p className="text-sm font-bold text-gray-900 mt-0.5">{spv.name}</p>
-                </div>
-                <span className="text-[10px] font-semibold text-gray-500">{agg.loaded}/{agg.total} hub</span>
-              </div>
-              <div className="mt-3 grid grid-cols-2 gap-y-2 gap-x-3">
-                <div>
-                  <p className="text-[10px] font-bold text-gray-500 tracking-wide">VOLUME</p>
-                  <p className="text-xl font-bold text-gray-900">{int(agg.volume)}</p>
-                </div>
-                <div>
-                  <p className="text-[10px] font-bold text-gray-500 tracking-wide">DELIVERED</p>
-                  <p className="text-xl font-bold text-gray-900">{int(agg.delivered)}</p>
-                </div>
-                <div>
-                  <p className="text-[10px] font-bold text-gray-500 tracking-wide">ACHIEVEMENT</p>
-                  <p className="text-xl font-bold text-teal-700">{pct(agg.achievement)}</p>
-                </div>
-                <div>
-                  <p className="text-[10px] font-bold text-gray-500 tracking-wide">SD &lt; 12 PM</p>
-                  <p className="text-xl font-bold text-teal-700">{pct(agg.sdBefore12)}</p>
-                </div>
+              <div className="mt-3 space-y-2">
+                <MetricRow label="Prod. Dedicated" value={int(summary.prodDedicated)} />
+                <MetricRow label="Prod. Ops" value={int(summary.prodOps)} />
               </div>
             </div>
-          ))}
-        </section>
+
+            <div className="p-4">
+              <p className="text-[10px] font-bold text-gray-500 tracking-wide mb-2">METRICS KPI</p>
+              <div className="space-y-1.5">
+                {[
+                  { label: "Clean Floor", value: pct(summary.cleanFloor) },
+                  { label: "SD 12", value: pct(summary.sd12) },
+                  { label: "Fresh SD", value: pct(summary.freshSd) },
+                  { label: "SD Overall", value: pct(summary.sdOverall) },
+                  { label: "SD Urgent", value: pct(summary.sdUrgent) },
+                  { label: "Pending 48 Hour", value: pct(summary.pending48) },
+                  { label: "COD FD", value: pct(summary.codFd) },
+                ].map((kpi) => (
+                  <div key={kpi.label} className="flex items-center justify-between text-[12px]">
+                    <span className="text-gray-600">{kpi.label}</span>
+                    <span className="font-semibold text-gray-900">{kpi.value}</span>
+                  </div>
+                ))}
+              </div>
+            </div>
+          </div>
+        </div>
 
         <div className="flex items-center justify-between">
           <h2 className="text-sm font-bold text-gray-800">
             Hub level achievement — {activeSpv ? activeSpv.name : "East Jabodetabek"}
           </h2>
-          <span className="text-[11px] text-gray-500">{visibleStates.length} hub</span>
+          <span className="text-[11px] text-gray-500">{states.length} hub</span>
         </div>
 
         <section className="grid grid-cols-1 xl:grid-cols-2 gap-4">
-          {visibleStates.map(({ hub, data, error, loading }) => (
+          {states.map(({ hub, data, error, loading }) => (
             <HubCard key={hub.slug} hub={hub} data={data} error={error} loading={loading} />
           ))}
         </section>
 
         <p className="text-[10px] text-gray-500">
-          Achievement = delivered / volume (bukan target). SD &lt; 12 PM memakai denominator Fresh C1 yang dikunci
-          pukul 08:00 WIB; sebelum cutoff angkanya masih sementara.
+          Angka SPV adalah rata-rata nilai KPI tiap hub, hub tanpa data tidak dihitung (bukan nol). SD 12 memakai
+          denominator Fresh C1 yang dikunci pukul 08:00 WIB; sebelum cutoff angkanya masih sementara.
         </p>
 
         {states.length === 0 && (
@@ -375,30 +430,17 @@ function HubCard({
   error: string | null;
   loading: boolean;
 }) {
-  const freshSd = (() => {
-    const c1 = num(data?.fresh_c1);
-    if (!data || data.delivered_just_arrived == null || c1 <= 0) return "-";
-    return `${((num(data.delivered_just_arrived) / c1) * 100).toFixed(2)}%`;
-  })();
-
-  // Productivity = delivered per assigned dedicated driver; falls back to the
-  // average delivered value the SPV page already shows when the pair is missing.
-  const prodDedicated = (() => {
-    if (!data) return "-";
-    const actual = num(data.dedicated_actual);
-    const totalDelivered = num(data.dedicated_total_delivered);
-    if (actual > 0 && data.dedicated_total_delivered != null) return int(totalDelivered / actual);
-    return int(data.dedicated_avg_delivered);
-  })();
+  // Same numbers the SPV summary averages, so hub and summary always agree.
+  const kpi = hubKpi(data);
 
   const kpis: { label: string; value: string }[] = [
-    { label: "Clean Floor", value: pct(data?.clean_floor_c1?.value ?? data?.clean_floor?.value) },
-    { label: "SD 12", value: pct(data?.sd_before_12) },
-    { label: "Fresh SD", value: freshSd },
-    { label: "SD Overall", value: pct(data?.delivered_percentage) },
-    { label: "SD Urgent", value: pct(data?.urgent_pct) },
-    { label: "Pending 48 Hour", value: pct(data?.pending_48h_pct) },
-    { label: "COD FD", value: int(data?.cod_fd) },
+    { label: "Clean Floor", value: pct(kpi.cleanFloor) },
+    { label: "SD 12", value: pct(kpi.sd12) },
+    { label: "Fresh SD", value: pct(kpi.freshSd) },
+    { label: "SD Overall", value: pct(kpi.sdOverall) },
+    { label: "SD Urgent", value: pct(kpi.sdUrgent) },
+    { label: "Pending 48 Hour", value: pct(kpi.pending48) },
+    { label: "COD FD", value: pct(kpi.codFd) },
   ];
 
   return (
@@ -423,14 +465,14 @@ function HubCard({
       <div className="grid grid-cols-1 md:grid-cols-2">
         <div className="p-4 border-b md:border-b-0 md:border-r bg-gray-50/60">
           <p className="text-[10px] font-bold text-gray-500 tracking-wide">VOLUME OVERALL</p>
-          <p className="text-3xl font-bold text-gray-900 mt-0.5">{data ? int(data.today_volume) : "-"}</p>
+          <p className="text-3xl font-bold text-gray-900 mt-0.5">{int(kpi.volumeOverall)}</p>
 
           <p className="text-[10px] font-bold text-gray-500 tracking-wide mt-3">VOLUME FRESH</p>
-          <p className="text-2xl font-bold text-blue-700 mt-0.5">{data ? int(num(data.fresh_c1) + num(data.fresh_c2)) : "-"}</p>
+          <p className="text-2xl font-bold text-blue-700 mt-0.5">{int(kpi.volumeFresh)}</p>
 
           <div className="mt-3 space-y-2">
-            <MetricRow label="Prod. Dedicated" value={prodDedicated} />
-            <MetricRow label="Prod. Ops" value={data ? int(data.ops_productivity) : "-"} />
+            <MetricRow label="Prod. Dedicated" value={int(kpi.prodDedicated)} />
+            <MetricRow label="Prod. Ops" value={int(kpi.prodOps)} />
           </div>
           <Link
             href={`/manager/east-jabo/${hub.slug}`}
@@ -446,7 +488,7 @@ function HubCard({
             {kpis.map((kpi) => (
               <div key={kpi.label} className="flex items-center justify-between text-[11px]">
                 <span className="text-gray-600">{kpi.label}</span>
-                <span className="font-semibold text-gray-900">{data ? kpi.value : "-"}</span>
+                <span className="font-semibold text-gray-900">{kpi.value}</span>
               </div>
             ))}
           </div>
@@ -465,18 +507,3 @@ function MetricRow({ label, value }: { label: string; value: string }) {
   );
 }
 
-function SummaryCard({ label, value, tone }: { label: string; value: string; tone: "blue" | "green" | "red" | "teal" }) {
-  const accents = {
-    blue: "border-l-blue-500",
-    green: "border-l-green-500",
-    red: "border-l-red-500",
-    teal: "border-l-teal-500",
-  } as const;
-  const colors = { blue: "text-blue-600", green: "text-green-600", red: "text-red-600", teal: "text-teal-600" } as const;
-  return (
-    <div className={`bg-white rounded shadow-sm border-l-4 ${accents[tone]} px-3 py-2.5`}>
-      <p className="text-[10px] font-bold text-gray-500 tracking-wide">{label}</p>
-      <p className={`text-2xl font-bold mt-1 ${colors[tone]}`}>{value}</p>
-    </div>
-  );
-}
