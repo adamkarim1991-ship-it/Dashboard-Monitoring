@@ -5,7 +5,7 @@ import Link from "next/link";
 import { signOut } from "next-auth/react";
 import { Button } from "@/components/ui/button";
 import { LogOut, Wifi } from "lucide-react";
-import { OCC_HUBS, type OccHubConfig } from "@/lib/occ-hubs";
+import { OCC_VISIBLE_HUBS, type OccHubConfig } from "@/lib/occ-hubs";
 import HourlyTab from "./hourly-tab";
 import OngoingCourierTab from "./ongoing-courier-tab";
 import UrgentMonitoringTab from "./urgent-monitoring-tab";
@@ -88,7 +88,7 @@ export default function OccDashboard({
           </div>
           <div className="flex items-center gap-3 flex-shrink-0">
             <div className="flex items-center gap-2 text-[10px] text-gray-400">
-              {Object.values(OCC_HUBS).map((hub) => (
+              {OCC_VISIBLE_HUBS.map((hub) => (
                 <Link
                   key={hub.slug}
                   href={hub.slug === "jatinegara" ? "/occ" : `/occ/${hub.slug}`}

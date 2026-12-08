@@ -1,10 +1,11 @@
-import { loadCurrentAssignmentsWithRetry, mergeCurrentCounts, singleFlight, pruneTimedCache, type Assignment } from "@/lib/ongoing-assignment";
+import { singleFlight, pruneTimedCache } from "@/lib/ongoing-assignment";
 import { auth } from "@/lib/auth";
 import { resolveActiveHub, resolveHmsToken } from "@/lib/hms-context";
 import { buildHmsHeaders } from "@/lib/hms-headers";
 import { NextRequest, NextResponse } from "next/server";
 
-// Productivity supplies historical cycle metrics only; ongoing uses current shipment ownership.
+// Productivity supplies every per-driver counter, including ongoing, so the
+// Delivery Nerve table always reconciles with Pembawaan Fresh C1.
 const API_ID_DRIVER_LEVEL = "7591486857905554439";
 
 const JOB_ROLES =
@@ -119,23 +120,6 @@ export async function GET(req: NextRequest) {
     const deadline = AbortSignal.any([controller.signal, AbortSignal.timeout(25000)]);
     try {
       const response = await (async () => {
-        let assignment: Assignment & { snapshotAttempts: number };
-        try {
-
-          assignment = await loadCurrentAssignmentsWithRetry(async (page) => {
-            const url = new URL(`${process.env.HMS_BASE_URL}/tms/api/lms/v1/shipments`);
-            // HMS Ongoing UI uses today minus 90 days through today (verified network).
-            // Include older-created packages still assigned today; productivity cycles remain today-only.
-            const params = { type: "order_management", leg_type: "last_mile", tab: "order_view", per_page: "100", page: String(page), status: "picked,out_for_delivery", created_at_from: String(dayStart - 90 * 86400), created_at_to: String(dayStart + 86400 - 1) };
-            for (const [key, value] of Object.entries(params)) url.searchParams.set(key, value);
-            const response = await fetch(url, { headers: buildHmsHeaders(hmsToken), cache: "no-store", signal: deadline });
-            if (!response.ok) throw new Error(`Current shipment page ${page}: HTTP ${response.status}`);
-            return response.json();
-          }, String(HUB_ID), deadline);
-          if (assignment.ambiguous || assignment.unassigned) return NextResponse.json({ success: false, error: "Current shipment ownership incomplete", meta: { complete: false, ongoing_source: "current_assignment", ambiguous_owners: assignment.ambiguous, unassigned_owners: assignment.unassigned } }, { status: 502 });
-        } catch (error) {
-          return NextResponse.json({ success: false, error: "Current assignments incomplete", detail: error instanceof Error ? error.message : "HMS failed", meta: { complete: false, ongoing_source: "current_assignment" } }, { status: 502 });
-        }
         const drivers = new Map<string, DriverStat>();
         const cycleErrors: string[] = [];
 
@@ -200,12 +184,15 @@ export async function GET(req: NextRequest) {
           }
         }
 
-        let currentDrivers: (DriverStat & { ongoing: number })[];
-        try {
-          currentDrivers = mergeCurrentCounts(Array.from(drivers.values()), assignment, name => ({ name, jobRole: "", district: "", freshC1: 0, c1Delivered: 0, c1Ftd: 0, picked: 0, delivered: 0, ftd: 0, c1Before12: 0 }));
-        } catch (error) {
-          return NextResponse.json({ success: false, error: "Ambiguous courier identity", meta: { complete: false, ongoing_source: "current_assignment" } }, { status: 502 });
-        }
+        // Ongoing = today's carried packages that are still with the driver:
+        // total picked today minus delivered minus failed-to-deliver today.
+        // Counting the 90-day HMS ownership cohort instead inflated this above
+        // the courier's own carried volume (stale picked/out_for_delivery rows),
+        // so the number never reconciled with Pembawaan Fresh C1.
+        const currentDrivers = Array.from(drivers.values()).map((d) => ({
+          ...d,
+          ongoing: Math.max(d.picked - d.delivered - d.ftd, 0),
+        }));
         const couriers = currentDrivers
           .map((d) => ({
             name: d.name,
@@ -244,22 +231,9 @@ export async function GET(req: NextRequest) {
           meta: {
             cached: false,
             complete: cycleErrors.length === 0,
-            ongoing_source: "current_assignment",
-            ongoing_owner_field: "assigned_drivers",
-            ongoing_match_key: "normalized_driver_name",
-            ongoing_cohort: "HMS_ongoing_UI_created_at_90_days",
-            ongoing_created_at_from: dayStart - 90 * 86400,
-            ongoing_created_at_to: dayStart + 86400 - 1,
-            ongoing_pages: assignment.pages,
-            ongoing_snapshot_attempts: assignment.snapshotAttempts,
-            ongoing_snapshot_attempt_limit: 4,
-            ongoing_page_limit: 120,
-            ongoing_page_concurrency: 3,
-            upstream_deadline_ms: 25000,
-            ongoing_hub_scope: "client_filter_hub_id_on_authenticated_HMS_list",
-            ongoing_shipments: assignment.shipments,
-            ongoing_unassigned: assignment.unassigned,
-            ongoing_ambiguous: assignment.ambiguous,
+            ongoing_source: "productivity_today_carried",
+            ongoing_formula: "picked_today - delivered_today - ftd_today (min 0)",
+            ongoing_cycle_scope: "C1+C2+C3 today",
             cycles: CYCLES.map((c) => c.level),
             cycle_errors: cycleErrors,
             fetched_at: new Date().toISOString(),

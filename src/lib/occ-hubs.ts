@@ -3,6 +3,8 @@ export type OccHubConfig = {
   hmsHubId: string;
   name: string;
   shortName: string;
+  /** Hidden hubs keep their config for legacy routes but never show up in OCC navigation. */
+  hidden?: boolean;
   fmDistrict?: {
     key: string;
     label: string;
@@ -10,7 +12,7 @@ export type OccHubConfig = {
   };
 };
 
-export const OCC_HUBS = {
+export const OCC_HUBS: Record<string, OccHubConfig> = {
   jatinegara: {
     slug: "jatinegara",
     hmsHubId: "460450593288",
@@ -23,16 +25,25 @@ export const OCC_HUBS = {
     hmsHubId: "272",
     name: "GTL Duren Sawit Hub",
     shortName: "DUREN SAWIT",
+    // OCC is Jatinegara-only. Duren Sawit stays configured for legacy
+    // /hourly/duren-sawit and /manager/duren-sawit routes, but it is not
+    // offered in the OCC dashboard and /occ/duren-sawit returns 404.
+    hidden: true,
   },
-} satisfies Record<string, OccHubConfig>;
+};
 
 export const DEFAULT_OCC_SLUG = "jatinegara";
 
+/** Hubs that the OCC dashboard exposes in navigation. */
+export const OCC_VISIBLE_HUBS = Object.values(OCC_HUBS).filter((hub) => !hub.hidden);
+
 export function getOccHub(slug?: string | null): OccHubConfig | null {
   if (!slug) return OCC_HUBS[DEFAULT_OCC_SLUG];
-  return OCC_HUBS[slug as keyof typeof OCC_HUBS] ?? null;
+  const hub = OCC_HUBS[slug as keyof typeof OCC_HUBS] ?? null;
+  if (!hub || hub.hidden) return null;
+  return hub;
 }
 
 export function getOccHubByHmsId(hmsHubId: string): OccHubConfig | null {
-  return Object.values(OCC_HUBS).find((hub) => hub.hmsHubId === hmsHubId) ?? null;
+  return Object.values(OCC_HUBS).find((hub) => hub.hmsHubId === hmsHubId && !hub.hidden) ?? null;
 }

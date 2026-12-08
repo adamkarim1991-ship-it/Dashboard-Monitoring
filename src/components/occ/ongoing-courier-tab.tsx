@@ -244,7 +244,6 @@ export default function OngoingCourierTab({ hubId }: { hubId: string }) {
       "Ongoing",
       "Pembawaan Fresh C1",
       "SD <12PM %",
-      "Total Pembawaan",
       "Total FTD",
       "Delivered",
       "% Delivered",
@@ -291,7 +290,6 @@ export default function OngoingCourierTab({ hubId }: { hubId: string }) {
           color: getSDColor(c.sd12Pct),
           weight: "700",
         },
-        { value: c.totalCarried.toLocaleString("id-ID"), align: "right", color: "#000", weight: "600" },
         {
           value: c.totalFtd.toLocaleString("id-ID"),
           align: "right",
@@ -375,7 +373,11 @@ export default function OngoingCourierTab({ hubId }: { hubId: string }) {
             <p className="text-[10px] font-bold uppercase tracking-[0.25em] text-blue-300">Delivery Nerve</p>
             <h2 className="mt-1 text-lg font-bold text-white">Ongoing driver performance nerve center</h2>
             <p className="mt-1 text-xs text-slate-400">
-              Live HMS productivity + latest assigned ongoing ownership. Waiting Approval Reassign, Attempts, rolling-month FTD, and COD settlement stay explicitly blocked until their verified source endpoints are available.
+              Live HMS productivity per driver. Ongoing = today's picked packages minus
+              delivered minus FTD, so it can never exceed the courier's own carried
+              volume. Waiting Approval Reassign, Attempts, rolling-month FTD, and COD
+              settlement stay explicitly blocked until their verified source endpoints
+              are available.
             </p>
           </div>
           <div className="grid grid-cols-2 gap-2 text-[10px] sm:grid-cols-4">
@@ -512,7 +514,6 @@ export default function OngoingCourierTab({ hubId }: { hubId: string }) {
                 <th className="whitespace-nowrap px-3 py-3.5 md:px-4 md:py-3 text-[12px] md:text-xs font-semibold text-right">Ongoing</th>
                 <th className="whitespace-nowrap px-3 py-3.5 md:px-4 md:py-3 text-[12px] md:text-xs font-semibold text-right">Pembawaan Fresh C1</th>
                 <th className="whitespace-nowrap px-3 py-3.5 md:px-4 md:py-3 text-[12px] md:text-xs font-semibold text-right">SD &lt;12PM %</th>
-                <th className="whitespace-nowrap px-3 py-3.5 md:px-4 md:py-3 text-[12px] md:text-xs font-semibold text-right">Total Pembawaan</th>
                 <th className="whitespace-nowrap px-3 py-3.5 md:px-4 md:py-3 text-[12px] md:text-xs font-semibold text-right">Total FTD</th>
                 <th className="whitespace-nowrap px-3 py-3.5 md:px-4 md:py-3 text-[12px] md:text-xs font-semibold text-right">Delivered</th>
                 <th className="whitespace-nowrap px-3 py-3.5 md:px-4 md:py-3 text-[12px] md:text-xs font-semibold text-right">% Delivered</th>
@@ -521,7 +522,7 @@ export default function OngoingCourierTab({ hubId }: { hubId: string }) {
             <tbody>
               {displayList.length === 0 ? (
                 <tr>
-                  <td colSpan={9} className="py-8 text-center text-slate-500">
+                  <td colSpan={8} className="py-8 text-center text-slate-500">
                     {loading ? "Loading..." : "Tidak ada data kurir untuk periode ini"}
                   </td>
                 </tr>
@@ -540,9 +541,6 @@ export default function OngoingCourierTab({ hubId }: { hubId: string }) {
                       >
                         {c.sd12Pct.toFixed(1)}%
                       </span>
-                    </td>
-                    <td className="px-3 py-3.5 md:px-4 md:py-2.5 text-right tabular-nums font-bold text-white">
-                      {c.totalCarried.toLocaleString("id-ID")}
                     </td>
                     <td className="px-3 py-3.5 md:px-4 md:py-2.5 text-right tabular-nums">
                       <span className="inline-flex min-w-14 justify-end rounded bg-red-950/30 px-2 py-1 font-bold text-red-400 ring-1 ring-inset ring-red-900/50">
