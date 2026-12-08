@@ -184,14 +184,14 @@ export async function GET(req: NextRequest) {
           }
         }
 
-        // Ongoing = today's carried packages that are still with the driver:
-        // total picked today minus delivered minus failed-to-deliver today.
-        // Counting the 90-day HMS ownership cohort instead inflated this above
-        // the courier's own carried volume (stale picked/out_for_delivery rows),
-        // so the number never reconciled with Pembawaan Fresh C1.
+        // Ongoing = the actual total the courier carries today: every package
+        // picked in today's cycles, i.e. fresh C1 plus backlog picked later.
+        // This is the same picked counter the Hourly tab splits into fresh and
+        // backlog, so the number always reconciles with the hub volume instead
+        // of drifting above/under it.
         const currentDrivers = Array.from(drivers.values()).map((d) => ({
           ...d,
-          ongoing: Math.max(d.picked - d.delivered - d.ftd, 0),
+          ongoing: d.picked,
         }));
         const couriers = currentDrivers
           .map((d) => ({
@@ -232,7 +232,7 @@ export async function GET(req: NextRequest) {
             cached: false,
             complete: cycleErrors.length === 0,
             ongoing_source: "productivity_today_carried",
-            ongoing_formula: "picked_today - delivered_today - ftd_today (min 0)",
+            ongoing_formula: "picked_today_total (fresh C1 + backlog picked in later cycles)",
             ongoing_cycle_scope: "C1+C2+C3 today",
             cycles: CYCLES.map((c) => c.level),
             cycle_errors: cycleErrors,

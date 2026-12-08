@@ -373,11 +373,11 @@ export default function OngoingCourierTab({ hubId }: { hubId: string }) {
             <p className="text-[10px] font-bold uppercase tracking-[0.25em] text-blue-300">Delivery Nerve</p>
             <h2 className="mt-1 text-lg font-bold text-white">Ongoing driver performance nerve center</h2>
             <p className="mt-1 text-xs text-slate-400">
-              Live HMS productivity per driver. Ongoing = today's picked packages minus
-              delivered minus FTD, so it can never exceed the courier's own carried
-              volume. Waiting Approval Reassign, Attempts, rolling-month FTD, and COD
-              settlement stay explicitly blocked until their verified source endpoints
-              are available.
+              Live HMS productivity per driver. Ongoing = the actual total the courier
+              carries today: fresh C1 plus backlog picked in the later cycles, taken
+              straight from the same picked counter the Hourly tab uses. Waiting
+              Approval Reassign, Attempts, rolling-month FTD, and COD settlement stay
+              explicitly blocked until their verified source endpoints are available.
             </p>
           </div>
           <div className="grid grid-cols-2 gap-2 text-[10px] sm:grid-cols-4">
